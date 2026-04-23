@@ -28,6 +28,7 @@ function App() {
   }, []);
 
   const [selectedSlots, setSelectedSlots] = useState<string[]>([]);
+  const [selectionMode, setSelectionMode] = useState<'book' | 'delete' | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [dragStartSlot, setDragStartSlot] = useState<string | null>(null);
   const [nameInput, setNameInput] = useState('');
@@ -74,27 +75,50 @@ function App() {
     return daySlots;
   });
 
-  const saveToServer = async (newBookings: BookingMap) => {
+  const saveToServer = async (updates: Record<string, string | null>) => {
     try {
-      await fetch(API_URL, {
+      const res = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newBookings),
+        body: JSON.stringify(updates),
       });
+      
+      const data = await res.json();
+      if (data.error) {
+        alert(data.error);
+        // Refresh local state if server rejected
+        const refresh = await fetch(API_URL);
+        const latest = await refresh.json();
+        setBookings(latest);
+      } else if (data.bookings) {
+        setBookings(data.bookings);
+      }
     } catch (err) {
       console.error("Failed to save to server", err);
     }
   };
 
+  const deleteBookings = (slotIds: string[]) => {
+    if (slotIds.length === 0) return;
+    
+    // Send nulls to server to delete
+    const updates: Record<string, null> = {};
+    slotIds.forEach(id => updates[id] = null);
+    
+    saveToServer(updates);
+    setSelectedSlots([]);
+    setSelectionMode(null);
+  };
+
   const handleMouseDown = (slotId: string) => {
-    if (bookings[slotId]) return;
     setIsDragging(true);
     setDragStartSlot(slotId);
     setSelectedSlots([slotId]);
+    setSelectionMode(bookings[slotId] ? 'delete' : 'book');
   };
 
   const handleMouseEnter = (slotId: string) => {
-    if (!isDragging || !dragStartSlot) return;
+    if (!isDragging || !dragStartSlot || !selectionMode) return;
     
     const startIndex = allSlots.indexOf(dragStartSlot);
     const currentIndex = allSlots.indexOf(slotId);
@@ -106,21 +130,23 @@ function App() {
     
     const range = allSlots.slice(start, end + 1);
     
-    // Check if any slot in range is already booked
-    const isAnyBooked = range.some(s => bookings[s]);
-    if (!isAnyBooked) {
-      setSelectedSlots(range);
+    if (selectionMode === 'book') {
+      const isAnyBooked = range.some(s => bookings[s]);
+      if (!isAnyBooked) {
+        setSelectedSlots(range);
+      }
+    } else {
+      const allBooked = range.every(s => bookings[s]);
+      if (allBooked) {
+        setSelectedSlots(range);
+      }
     }
   };
 
   const handleMouseUp = () => {
     if (isDragging) {
       setIsDragging(false);
-      if (selectedSlots.length > 0) {
-        if (!userName) {
-          setShowNameModal(true);
-        }
-      }
+      // Mode remains until selection is cleared or action taken
     }
   };
 
@@ -128,21 +154,22 @@ function App() {
     const finalName = userName || nameInput;
     if (!finalName) return;
     
-    const newBookings = { ...bookings };
+    const updates: Record<string, string> = {};
     selectedSlots.forEach(slot => {
-      newBookings[slot] = finalName;
+      updates[slot] = finalName;
     });
     
-    setBookings(newBookings);
-    saveToServer(newBookings);
+    saveToServer(updates);
     setUserName(finalName);
     setSelectedSlots([]);
+    setSelectionMode(null);
     setShowNameModal(false);
   };
 
   const clearSelection = () => {
     setSelectedSlots([]);
     setDragStartSlot(null);
+    setSelectionMode(null);
   };
 
   const [manualDate, setManualDate] = useState(format(new Date(), 'yyyy-MM-dd'));
@@ -173,15 +200,33 @@ function App() {
     }
 
     setSelectedSlots(slotsToBook);
+    setSelectionMode('book');
     if (!userName) {
       setShowNameModal(true);
     }
   };
 
   const getRangeColor = (booked: number, total: number) => {
-    const availability = (total - booked) / total;
-    // HSL: 0 is red, 120 is green
-    const hue = availability * 120;
+    const ratio = booked / total;
+    let hue = 120; // Default green
+
+    if (ratio <= 0.125) {
+      // 0 to 2 slots: Green (120) -> Yellowish (75)
+      hue = 120 - (ratio / 0.125) * 45;
+    } else if (ratio <= 0.25) {
+      // 2 to 4 slots: Yellowish (75) -> Full Yellow (60)
+      hue = 75 - ((ratio - 0.125) / 0.125) * 15;
+    } else if (ratio <= 0.5) {
+      // 4 to 8 slots: Yellow (60) -> Orange/Yellow (45)
+      hue = 60 - ((ratio - 0.25) / 0.25) * 15;
+    } else if (ratio <= 0.75) {
+      // 8 to 12 slots: Orange/Yellow (45) -> Light Red (20)
+      hue = 45 - ((ratio - 0.5) / 0.25) * 25;
+    } else {
+      // 12 to 16 slots: Light Red (20) -> Red (0)
+      hue = 20 - ((ratio - 0.75) / 0.25) * 20;
+    }
+
     return `hsl(${hue}, 75%, 45%)`;
   };
 
@@ -202,22 +247,6 @@ function App() {
               </button>
             </div>
           )}
-          
-          <div className="mt-8 flex items-center justify-between bg-white p-2 rounded-2xl shadow-sm border border-gray-200">
-            <button 
-              onClick={() => setBaseDate(prev => addDays(prev, -3))}
-              className="px-4 py-2 hover:bg-gray-50 rounded-xl font-bold text-indigo-600 transition-colors"
-            >
-              ← Previous 3 Days
-            </button>
-            <span className="font-bold text-gray-400 uppercase tracking-widest text-xs">Browsing Schedule</span>
-            <button 
-              onClick={() => setBaseDate(prev => addDays(prev, 3))}
-              className="px-4 py-2 hover:bg-gray-50 rounded-xl font-bold text-indigo-600 transition-colors"
-            >
-              Next 3 Days →
-            </button>
-          </div>
         </header>
 
         <section className="mb-10 bg-white p-6 rounded-2xl shadow-sm border border-gray-200">
@@ -263,6 +292,27 @@ function App() {
             </button>
           </div>
         </section>
+
+        <div className="mb-6 flex items-center justify-between bg-white p-2 rounded-2xl shadow-sm border border-gray-200">
+          <button 
+            onClick={() => setBaseDate(prev => addDays(prev, -3))}
+            className="px-4 py-2 hover:bg-gray-50 rounded-xl font-bold text-indigo-600 transition-colors"
+          >
+            ← Previous 3 Days
+          </button>
+          <button 
+            onClick={() => setBaseDate(startOfDay(new Date()))}
+            className="px-4 py-2 hover:bg-indigo-50 rounded-xl font-bold text-indigo-600 transition-colors uppercase tracking-widest text-xs"
+          >
+            Today
+          </button>
+          <button 
+            onClick={() => setBaseDate(prev => addDays(prev, 3))}
+            className="px-4 py-2 hover:bg-gray-50 rounded-xl font-bold text-indigo-600 transition-colors"
+          >
+            Next 3 Days →
+          </button>
+        </div>
 
         <h2 className="text-lg font-bold mb-4 flex items-center gap-2">
           <span className="w-8 h-8 bg-indigo-100 text-indigo-600 rounded-full flex items-center justify-center text-sm">2</span>
@@ -328,16 +378,29 @@ function App() {
                                   onMouseDown={() => handleMouseDown(slotId)}
                                   onMouseEnter={() => handleMouseEnter(slotId)}
                                   className={`
-                                    h-11 border-b border-gray-50 flex items-center justify-center cursor-pointer select-none transition-colors
-                                    ${isBooked ? 'bg-red-50 cursor-not-allowed' : ''}
-                                    ${isSelected ? 'bg-indigo-500 text-white' : 'hover:bg-indigo-50 text-gray-600'}
+                                    h-11 border-b border-gray-50 flex items-center justify-center cursor-pointer select-none transition-colors relative group
+                                    ${isBooked ? 'bg-red-50' : ''}
+                                    ${isSelected ? (selectionMode === 'delete' ? 'bg-red-500 text-white' : 'bg-indigo-500 text-white') : 'hover:bg-indigo-50 text-gray-600'}
                                   `}
                                 >
                                   <div className="text-sm font-medium">
                                     {isBooked ? (
                                       <div className="flex items-center gap-2">
-                                        <span className="text-[10px] uppercase text-red-300 font-bold">{timeStr}</span>
-                                        <span className="text-xs text-red-600 font-bold">{bookings[slotId]}</span>
+                                        <span className={`text-[10px] uppercase font-bold ${isSelected ? 'text-red-200' : 'text-red-300'}`}>{timeStr}</span>
+                                        <span className={`text-xs font-bold ${isSelected ? 'text-white' : 'text-red-600'}`}>{bookings[slotId]}</span>
+                                        <button
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            deleteBookings([slotId]);
+                                          }}
+                                          onMouseDown={(e) => e.stopPropagation()}
+                                          className={`opacity-0 group-hover:opacity-100 absolute right-2 w-6 h-6 flex items-center justify-center rounded-full transition-all ${
+                                            isSelected ? 'bg-white/20 text-white hover:bg-white/40' : 'bg-red-100 text-red-600 hover:bg-red-200'
+                                          }`}
+                                          title="Delete booking"
+                                        >
+                                          ×
+                                        </button>
                                       </div>
                                     ) : (
                                       <span>{timeStr}</span>
@@ -357,9 +420,13 @@ function App() {
           })}
         </div>
 
-        {selectedSlots.length > 0 && (
-          <div className="fixed bottom-8 left-1/2 -translate-x-1/2 bg-white rounded-2xl shadow-2xl border border-gray-200 p-6 w-full max-w-md animate-in fade-in slide-in-from-bottom-4">
-            <h3 className="text-lg font-bold mb-2">Book {selectedSlots.length} slot(s)?</h3>
+        {selectedSlots.length > 0 && !isDragging && (
+          <div className={`fixed bottom-8 left-1/2 -translate-x-1/2 bg-white rounded-2xl shadow-2xl border p-6 w-full max-w-md animate-in fade-in slide-in-from-bottom-4 z-40 ${
+            selectionMode === 'delete' ? 'border-red-200' : 'border-gray-200'
+          }`}>
+            <h3 className="text-lg font-bold mb-2">
+              {selectionMode === 'delete' ? `Delete ${selectedSlots.length} booking(s)?` : `Book ${selectedSlots.length} slot(s)?`}
+            </h3>
             <p className="text-sm text-gray-500 mb-4">
               {format(parseISO(selectedSlots[0]), 'MMM d, HH:mm')} - {format(addMinutes(parseISO(selectedSlots[selectedSlots.length - 1]), 30), 'HH:mm')}
             </p>
@@ -370,19 +437,40 @@ function App() {
               >
                 Cancel
               </button>
-              <button 
-                onClick={finalizeBooking}
-                className="flex-1 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 font-bold"
-              >
-                Confirm Booking
-              </button>
+              {selectionMode === 'delete' ? (
+                <button 
+                  onClick={() => deleteBookings(selectedSlots)}
+                  className="flex-1 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 font-bold"
+                >
+                  Confirm Deletion
+                </button>
+              ) : (
+                <button 
+                  onClick={() => {
+                    if (!userName) setShowNameModal(true);
+                    else finalizeBooking();
+                  }}
+                  className="flex-1 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 font-bold"
+                >
+                  Confirm Booking
+                </button>
+              )}
             </div>
           </div>
         )}
 
         {showNameModal && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-            <div className="bg-white rounded-2xl p-8 w-full max-w-sm shadow-2xl">
+            <div className="bg-white rounded-2xl p-8 w-full max-w-sm shadow-2xl relative">
+              <button 
+                onClick={() => {
+                  setShowNameModal(false);
+                  clearSelection();
+                }}
+                className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 text-2xl"
+              >
+                ×
+              </button>
               <h2 className="text-2xl font-bold mb-4">What's your name?</h2>
               <p className="text-gray-600 mb-6">We'll remember you for next time!</p>
               <input 

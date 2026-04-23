@@ -23,7 +23,6 @@ if (!fs.existsSync(DATA_FILE)) {
 const distDir = path.join(__dirname, 'dist');
 app.use(express.static(distDir));
 
-
 // Get all bookings
 app.get('/api/bookings', (req, res) => {
   try {
@@ -34,15 +33,44 @@ app.get('/api/bookings', (req, res) => {
   }
 });
 
-// Save bookings
+// Save bookings (Merge & Protect)
 app.post('/api/bookings', (req, res) => {
   try {
-    const newBookings = req.body;
-    fs.writeFileSync(DATA_FILE, JSON.stringify(newBookings, null, 2));
-    res.json({ success: true });
+    const updates = req.body;
+    const currentData = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    
+    // 1. Validation: Prevent overwriting existing names
+    for (const slot in updates) {
+      const newName = updates[slot];
+      const existingName = currentData[slot];
+      
+      if (newName !== null && existingName && existingName !== newName) {
+        return res.status(403).json({ 
+          error: `Slot ${slot} is already booked by ${existingName}. Overwrite blocked.` 
+        });
+      }
+    }
+
+    // 2. Apply updates (merge)
+    const updatedBookings = { ...currentData };
+    for (const slot in updates) {
+      if (updates[slot] === null) {
+        delete updatedBookings[slot];
+      } else {
+        updatedBookings[slot] = updates[slot];
+      }
+    }
+
+    fs.writeFileSync(DATA_FILE, JSON.stringify(updatedBookings, null, 2));
+    res.json({ success: true, bookings: updatedBookings });
   } catch (err) {
     res.status(500).json({ error: 'Failed to save bookings' });
   }
+});
+
+// Catch-all to serve index.html
+app.use((req, res) => {
+  res.sendFile(path.join(distDir, 'index.html'));
 });
 
 app.listen(PORT, () => {
